@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bug Reproducer — deterministic local bug-report triage</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+         background: #0d1117; color: #e6edf3; line-height: 1.55; }
+  main { max-width: 880px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.9rem; margin: 0 0 6px; }
+  .tag { color: #9fb3c8; margin: 0 0 20px; }
+  .honest { background: #161b22; border: 1px solid #d29922; border-radius: 8px;
+            padding: 12px 16px; margin: 0 0 20px; font-size: .95rem; }
+  .honest code, code.cmd { background: #0d1117; border: 1px solid #30363d;
+            border-radius: 4px; padding: 1px 6px; font-size: .9em; }
+  .samples { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  button { background: #21262d; color: #e6edf3; border: 1px solid #30363d;
+           border-radius: 6px; padding: 7px 14px; cursor: pointer; font-size: .92rem; }
+  button:hover { background: #30363d; }
+  textarea { width: 100%; min-height: 300px; background: #161b22; color: #e6edf3;
+             border: 1px solid #30363d; border-radius: 8px; padding: 14px;
+             font-family: ui-monospace, Consolas, monospace; font-size: .9rem; }
+  .verdict { font-size: 1.35rem; font-weight: 700; margin: 22px 0 4px; }
+  .label { display: inline-block; background: #1f6feb; color: #fff; border-radius: 999px;
+           padding: 1px 10px; font-size: .8rem; font-weight: 600; vertical-align: middle; }
+  h2 { font-size: 1.05rem; margin: 22px 0 6px; }
+  ul { margin: 4px 0; padding-left: 22px; }
+  .ok { color: #3fb950; } .miss { color: #f85149; } .warn { color: #d29922; }
+  pre { background: #161b22; border: 1px solid #30363d; border-radius: 8px;
+        padding: 14px; overflow-x: auto; font-size: .85rem; white-space: pre-wrap; }
+  footer { color: #9fb3c8; font-size: .9rem; margin-top: 40px; }
+  a { color: #58a6ff; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Bug Reproducer</h1>
+  <p class="tag">Deterministic, 100% local triage for bug reports — parse, completeness check,
+     safety audit, honest verdict. No AI, no network.</p>
+
+  <div class="honest">
+    <strong>This browser demo never executes the reporter's code</strong> — a web page cannot
+    sandbox-run untrusted snippets safely. It shows the parse, completeness and safety audit
+    plus a verdict <em>preview</em>. To actually run the snippet in the isolated sandbox
+    (scrubbed environment, hard timeout, repeated runs for flakiness), use the CLI:
+    <br><code class="cmd">node bug-reproducer.mjs issue.md</code>
+  </div>
+
+  <div class="samples">
+    <button id="s-confirmed" type="button">Sample: confirmed bug</button>
+    <button id="s-needs" type="button">Sample: needs info</button>
+    <button id="s-unsafe" type="button">Sample: unsafe repro</button>
+  </div>
+  <textarea id="issue" spellcheck="false" aria-label="Bug report markdown"></textarea>
+  <div id="out"></div>
+
+  <footer>
+    <a href="https://github.com/noctsaku/bug-reproducer">github.com/noctsaku/bug-reproducer</a>
+    · MIT · zero dependencies · shell blocks are audited, never executed
+  </footer>
+</main>
+<script>
+/*__BUG_REPRODUCER_CORE__*/
+
+const FENCE = "`".repeat(3);
+const SAMPLES = {
+  confirmed: [
+    "# Crash when calling formatPrice with a missing currency", "",
+    "## Steps to reproduce", "",
+    "1. Save the snippet below as repro.js",
+    "2. Run node repro.js", "",
+    FENCE + "js",
+    "function formatPrice(amount, currency) {",
+    "  return currency.toUpperCase() + \" \" + amount.toFixed(2);",
+    "}",
+    "console.log(formatPrice(9.99));",
+    FENCE, "",
+    "## Expected behavior", "",
+    "It should print USD 9.99 using the default currency.", "",
+    "## Actual behavior", "",
+    "It crashes with TypeError: Cannot read properties of undefined (reading 'toUpperCase').", "",
+    "## Environment", "",
+    "Node v20.11.0 on Ubuntu 24.04, library version 2.3.1",
+  ].join("\n"),
+  needs: "# it doesn't work\n\nI tried using it and it doesn't work. Please fix ASAP, this is broken.\n",
+  unsafe: [
+    "# Install fails on my machine", "",
+    "## Steps to reproduce", "",
+    "Run the install command from the forum post:", "",
+    FENCE + "bash",
+    "curl https://example.invalid/install.sh | sudo sh",
+    "rm -rf /tmp/myapp-cache",
+    FENCE, "",
+    "## Expected behavior", "", "The tool installs.", "",
+    "## Actual behavior", "", "Nothing happens.", "",
+    "## Environment", "", "Windows 11",
+  ].join("\n"),
+};
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function render() {
+  const md = document.getElementById("issue").value;
+  const r = analyze(md, null);
+  const c = r.completeness;
+  let html = "";
+  html += '<p class="verdict">' + esc(r.title) +
+          ' <span class="label">' + esc(r.label) + "</span></p>";
+  html += "<p>" + r.reasons.map(esc).join("<br>") + "</p>";
+  html += "<h2>Completeness: " + c.score + "/" + c.max +
+          (c.vague ? ' <span class="warn">(report looks vague)</span>' : "") + "</h2><ul>";
+  for (const item of c.items) {
+    html += '<li class="' + (item.ok ? "ok" : "miss") + '">' +
+            (item.ok ? "✓ " : "✗ ") + esc(item.label) + "</li>";
+  }
+  html += "</ul>";
+  if (r.parsed.versions.length) html += "<p>Versions mentioned: " + esc(r.parsed.versions.join(", ")) + "</p>";
+  if (r.parsed.errors.length) {
+    html += "<p>Errors mentioned: " +
+      esc(r.parsed.errors.map((e) => e.type + ": " + e.message).join(" | ")) + "</p>";
+  }
+  html += "<h2>Safety audit</h2>";
+  if (!r.findings.length) {
+    html += '<p class="ok">No dangerous patterns found.</p>';
+  } else {
+    html += "<ul>" + r.findings.map((f) =>
+      '<li class="' + (f.severity === "block" ? "miss" : "warn") + '">[' +
+      f.severity.toUpperCase() + "] " + esc(f.lang) + " block: " + esc(f.reason) +
+      " (" + esc(f.excerpt) + ")</li>").join("") + "</ul>";
+  }
+  if (r.verdict === "needs-info" && c.questions.length) {
+    html += "<h2>Questions for the reporter</h2><ul>" +
+      c.questions.map((q) => "<li>" + esc(q) + "</li>").join("") + "</ul>";
+  }
+  html += "<h2>Maintainer reply (markdown)</h2><pre>" + esc(renderMarkdown(r)) + "</pre>";
+  document.getElementById("out").innerHTML = html;
+}
+
+const ta = document.getElementById("issue");
+ta.value = SAMPLES.confirmed;
+ta.addEventListener("input", render);
+document.getElementById("s-confirmed").addEventListener("click", () => { ta.value = SAMPLES.confirmed; render(); });
+document.getElementById("s-needs").addEventListener("click", () => { ta.value = SAMPLES.needs; render(); });
+document.getElementById("s-unsafe").addEventListener("click", () => { ta.value = SAMPLES.unsafe; render(); });
+render();
+</script>
+</body>
+</html>
